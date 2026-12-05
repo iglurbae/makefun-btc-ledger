@@ -166,7 +166,7 @@ class Bot:
         if not isinstance(asset, str) or type(t) is not int:
             return HOLD
         if not (isinstance(open_, str) and open_.isascii() and open_.isdigit()
-                and isinstance(close, str) and close_.isascii() and close.isdigit()):
+                and isinstance(close, str) and close.isascii() and close.isdigit()):
             return HOLD
         if len(open_) > 20 or len(close) > 20:
             return HOLD
