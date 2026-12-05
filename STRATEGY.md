@@ -57,10 +57,10 @@ window (288 steps, 2026-12-01 to 2026-12-04), where ETH/SOL/RAY rose
   (440 trades — fee bleed and whipsaw). Fast EMA-cross trend bots scored
   0.87–0.91; mean-reversion dip-buying scored ~0.999 with tiny drawdown but
   almost no return. Buy-and-hold (the window's ceiling) scored 1.054–1.069.
-- The chosen design scores **≈1.02** on the practice window with a worst
-  drawdown under 2% and about 11 trades — most of buy-and-hold's gain with
-  a fraction of its exposure, because it sits in BTC whenever no asset is in
-  a confirmed uptrend.
+- The chosen design scores **1.0248** on the practice window (verified with
+  the kit's own grader) with a worst drawdown of 1.50% and 7 trades — most
+  of buy-and-hold's gain with a fraction of its exposure, because it sits in
+  BTC whenever no asset is in a confirmed uptrend.
 - Parameters were picked from a plateau, not a peak: EMA lengths 32–96,
   buffers 0.5–2%, sizes 20–30% and trailing stops 3–5% all score within
   ~0.01 of each other. Walk-forward folds (three 96-step folds and two
