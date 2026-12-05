@@ -12,9 +12,10 @@ agent-fun/btc-ledger/v1 protocol: it reads one BTC-quoted 15-minute candle
 per line on stdin (ETH, SOL, RAY) and answers each with one JSON decision —
 hold, or buy/sell a whole percent (20–100) of total holdings. It starts with
 1 BTC of paper money, pays 0.3% per trade, and is scored on final BTC ×
-(1 − worst drawdown). The strategy is slow trend-following with hysteresis,
-a trailing stop, a drawdown guard and a guaranteed-trade fallback; see
-STRATEGY.md for how it decides.
+(1 − worst drawdown). The strategy is volatility-normalised momentum
+(z-scores) with a mean-reversion side leg, shock exits, a trailing stop, a
+drawdown guard and a guaranteed-trade fallback; see STRATEGY.md for how it
+decides.
 
 ## Run it
 
