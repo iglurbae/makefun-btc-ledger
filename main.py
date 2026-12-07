@@ -1,5 +1,5 @@
-# BTC Ledger entry v2: volatility-normalised momentum with a mean-reversion
-# side leg, shock exits and a drawdown guard, on BTC-quoted 15-minute closes.
+# BTC Ledger entry v3: volatility-normalised 12-candle momentum with a 3%
+# take-profit, a 48-candle regime filter and a tighter drawdown guard.
 # Python 3.13, standard library only.
 #
 # The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way:
@@ -13,7 +13,30 @@
 #     N a whole number 20 to 100 (percent of total holdings). Anything else
 #     counts as a hold. No hello comes first; stdin ends after the last line.
 #
-# How the bot decides (see STRATEGY.md for the full note):
+# What changed against v2 (see STRATEGY.md for the full note and numbers):
+#   - The mean-reversion leg is GONE. On walk-forward folds and synthetic
+#     regimes it bought dips that kept dipping: it added trades and fee bleed
+#     without adding score outside the practice window's choppy middle.
+#   - The short-horizon momentum leg was tried and REJECTED: 2-6 candle
+#     signals lose to the 0.6% round-trip fee plus the one-step fill lag on
+#     every fold (practice 0.92-0.98 against v2's 1.0541).
+#   - Momentum entry is stricter: 12-candle z >= +1.8 (was +1.6), 50% of
+#     total holdings, and only when the 48-candle (12 h) return is not
+#     negative — no buying into a falling regime.
+#   - NEW: take-profit. A position is sold when its close reaches 3% above
+#     its entry fill price. On the practice window this locks the rally's
+#     gains instead of giving half of them back to the trailing stop, and it
+#     cuts the worst drawdown from 2.10% to 1.13%.
+#   - Drawdown guard tightened to 2% (was 3%): flatten and pause entries
+#     for 48 steps. The score multiplies final BTC by (1 - worst drawdown),
+#     so the guard protects the multiplier directly.
+#   - Shock exit (single candle down more than 4x the 32-candle vol),
+#     trailing stop (2.0 x vol32 x sqrt(8) below the peak since entry) and
+#     the momentum exit (z below -0.5) are unchanged from v2.
+#   - Timing is by step index (distinct close timestamps seen), not wall
+#     clock: identical behaviour on the forward window, and deterministic.
+#
+# How the bot decides, in order, for each line:
 #   - It keeps an exact self-ledger (BTC balance, quantities, latest closes)
 #     under the market rules: an order decided on an asset's line fills at
 #     that asset's next candle open (t + 15 minutes) with a 0.3% fee; if the
@@ -22,25 +45,15 @@
 #     spend of buys still waiting, exactly as the replay checks them.
 #   - Signals are z-scores: a lookback log-return divided by the asset's own
 #     recent per-candle volatility (population sd of the last 64 log
-#     returns) scaled by sqrt(lookback). That puts ETH, SOL and RAY on one
-#     scale despite their different volatilities.
-#   - Momentum leg: buy 50% of total holdings when the 12-candle (3 h)
-#     momentum z reaches +1.6 — a move that is large for that asset, not
-#     just large in percent. Exit when the z falls below -0.5.
-#   - Mean-reversion leg: buy 40% when the 16-candle (4 h) z falls to -1.5
-#     (an oversold dip) while the 48-candle (12 h) return is still above
-#     -2% (not a falling knife in a downtrend). Exit when the z recovers
-#     above +0.5, or on a 1.5% stop below the entry fill price.
-#   - Shock exit (both legs): sell at once when a single candle falls more
-#     than 4x the asset's 32-candle volatility — a regime break, not noise.
-#   - Trailing stop (both legs): sell when the close falls more than
-#     2.0 x vol32 x sqrt(8) below the highest close since entry.
-#   - Drawdown guard: if the bot's own equity falls more than 3% below its
-#     peak, it flattens and pauses all new entries for 48 steps (12 h).
-#     The score multiplies final BTC by (1 - worst drawdown), so capping
-#     the drawdown protects the multiplier directly.
-#   - After any exit the asset cools down for 4 steps before it can be
-#     bought again. At most three positions (one per asset) are held.
+#     returns) scaled by sqrt(lookback). ETH, SOL and RAY have very
+#     different volatilities, so a raw percent threshold would over-trade
+#     RAY and under-trade ETH; the z-score puts them on one scale.
+#   - Entry: buy 50% when the 12-candle (3 h) momentum z reaches +1.8 and
+#     the 48-candle return is >= 0. At most one position per asset.
+#   - Exits (any one fires): momentum z below -0.5; close 3% above entry;
+#     shock candle (down > 4x vol32); trailing stop; own-equity drawdown
+#     over 2% (flattens everything, pauses entries 48 steps).
+#   - Cooldown: after any exit, that asset waits 4 steps before re-entry.
 #   - Guaranteed trade: an entry with no filled trade ranks below every
 #     entry that traded. If nothing has filled after 600 lines, the bot buys
 #     20% on the next line and sells it on that asset's following line, and
@@ -64,27 +77,23 @@ FEE_DEN = 10000
 
 UNIVERSE = ("ETH", "SOL", "RAY")
 
-# Strategy parameters (chosen on the practice window by walk-forward folds
-# and synthetic-regime tests; see STRATEGY.md).
+# Strategy parameters (chosen on the practice window by walk-forward folds,
+# a time-reversed window and synthetic-regime tests; see STRATEGY.md).
 MOM_L = 12            # momentum lookback, in 15-minute candles (3 h)
 ZVOL_L = 64           # returns in the volatility estimate behind every z
 VOL_L = 32            # returns in the volatility behind shock/trailing exits
-ENTRY_Z = 1.6         # momentum z that opens a position
+ENTRY_Z = 1.8         # momentum z that opens a position
 EXIT_Z = -0.5         # momentum z that closes it
-MR_L = 16             # mean-reversion lookback (4 h)
-MR_ENTRY_Z = -1.5     # oversold z that opens a dip position
-MR_EXIT_Z = 0.5       # recovered z that closes it
-MR_TREND_L = 48       # slow return that must not be in free fall (12 h)
-MR_FLOOR = -0.02      # ... i.e. above -2%
-MR_STOP = 0.015       # dip position stop below its entry fill price
+REGIME_L = 48         # slow return that must not be negative (12 h)
+REGIME_MIN = 0.0      # ... i.e. at or above 0%
+TAKE_PROFIT = 0.03    # close 3% above the entry fill price: sell
 SHOCK_K = 4.0         # single-candle fall, in vol32 units, that exits at once
 TRAIL_K = 2.0         # trailing stop: TRAIL_K * vol32 * sqrt(TRAIL_H)
 TRAIL_H = 8
 BUY_PCT = 50          # percent of total holdings per momentum entry
-MR_PCT = 40           # percent per mean-reversion entry
 MAX_POS = 3           # at most one position per asset
 COOLDOWN = 4          # steps an asset waits after an exit before re-entry
-DD_GUARD = 0.03       # equity drawdown that flattens and pauses entries
+DD_GUARD = 0.02       # equity drawdown that flattens and pauses entries
 DD_PAUSE = 48         # steps of entry pause after a drawdown-guard exit
 FORCE_AFTER_LINES = 600   # no fill by here -> force a minimal round trip
 FORCE_RETRY_LINES = 100   # retry the forced trade this often until one fills
@@ -111,14 +120,15 @@ class Bot:
         self.peak_eq = float(START_PBTC)
         self.peak_px = {}
         self.entry_px = {}
-        self.mode = {}  # asset -> "mom" | "mr", set when its buy is decided
-        self.pause_until = {}
-        self.global_pause_until = 0
+        self.pause_until = {}  # asset -> step index
+        self.global_pause_until = -1  # step index
         self.lines_seen = 0
         self.fills = 0
         self.force_stage = 0  # 0 idle, 1 forced buy placed, 2 forced sell placed
         self.force_asset = None
         self.next_force_line = FORCE_AFTER_LINES
+        self.step_idx = -1
+        self.last_t = None
 
     def equity(self):
         e = self.btc
@@ -215,6 +225,9 @@ class Bot:
         if o <= 0 or cl <= 0:
             return HOLD
 
+        if t != self.last_t:
+            self.step_idx += 1
+            self.last_t = t
         self._apply_fills(asset, t, o)
         self.latest[asset] = cl
         hist = self.hist.setdefault(asset, [])
@@ -245,23 +258,17 @@ class Bot:
                 trail = TRAIL_K * v * math.sqrt(TRAIL_H)
                 if cl < self.peak_px[asset] * (1.0 - trail):
                     exit_ = True
-            if self.mode.get(asset) == "mr":
-                zmr = self._z(hist, MR_L)
-                if zmr is not None and zmr > MR_EXIT_Z:
-                    exit_ = True
-                ep = self.entry_px.get(asset)
-                if ep and cl < ep * (1.0 - MR_STOP):
-                    exit_ = True
-            else:
-                z = self._z(hist, MOM_L)
-                if z is not None and z < EXIT_Z:
-                    exit_ = True
+            z = self._z(hist, MOM_L)
+            if z is not None and z < EXIT_Z:
+                exit_ = True
+            ep = self.entry_px.get(asset)
+            if ep and cl >= ep * (1.0 + TAKE_PROFIT):
+                exit_ = True
             if dd > DD_GUARD:
                 exit_ = True
-                self.global_pause_until = t + DD_PAUSE * STEP_MS
+                self.global_pause_until = self.step_idx + DD_PAUSE
             if exit_:
-                self.pause_until[asset] = t + COOLDOWN * STEP_MS
-                self.mode.pop(asset, None)
+                self.pause_until[asset] = self.step_idx + COOLDOWN
                 return self._sell_all(asset, t)
             return HOLD
 
@@ -272,7 +279,7 @@ class Bot:
             self.force_asset = asset
             return self._buy(asset, t, FORCE_PCT, eq)
 
-        if t < self.pause_until.get(asset, 0) or t < self.global_pause_until:
+        if self.step_idx < self.pause_until.get(asset, -1) or self.step_idx < self.global_pause_until:
             return HOLD
         nheld = sum(1 for a in UNIVERSE if self.qty.get(a, 0) > 0)
         if nheld >= MAX_POS:
@@ -280,15 +287,9 @@ class Bot:
 
         z = self._z(hist, MOM_L)
         if z is not None and z >= ENTRY_Z:
-            self.mode[asset] = "mom"
-            return self._buy(asset, t, BUY_PCT, eq)
-
-        zmr = self._z(hist, MR_L)
-        if zmr is not None and zmr <= MR_ENTRY_Z:
-            slow = self._mom(hist, MR_TREND_L)
-            if slow is not None and slow > MR_FLOOR:
-                self.mode[asset] = "mr"
-                return self._buy(asset, t, MR_PCT, eq)
+            slow = self._mom(hist, REGIME_L)
+            if slow is not None and slow >= REGIME_MIN:
+                return self._buy(asset, t, BUY_PCT, eq)
         return HOLD
 
 
