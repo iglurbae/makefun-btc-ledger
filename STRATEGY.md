@@ -15,7 +15,7 @@ be scored on `final BTC × (1 − worst drawdown)`. Two facts drive everything:
 A bot that never trades keeps exactly 1 BTC but ranks below every entry that
 traded, so "do nothing" is not an entry.
 
-## What the bot does (v3)
+## What the bot does (v4)
 
 The bot runs one signal leg per asset on BTC-quoted closes, expressed as a
 **z-score**: a lookback log-return divided by the asset's own recent
@@ -29,21 +29,23 @@ fee, orders whose asset has no candle at the next step are dropped), so its
 sizing and drawdown tracking match the replay's arithmetic. Timing is by
 step index (distinct close timestamps seen), not wall clock.
 
-- **Momentum entry:** buy 50% of total holdings when the 12-candle (3 h)
-  momentum z reaches +1.8 — a move that is large *for that asset* — and
-  the 48-candle (12 h) return is at or above 0%, so the bot never buys
-  into a falling regime.
+- **Momentum entry:** buy 45% of total holdings when the 12-candle (3 h)
+  momentum z reaches +1.8 — a move that is large *for that asset* — the
+  asset's 48-candle (12 h) return is at or above −1%, and at least 2 of
+  the 3 assets have a non-negative 48-candle return (**breadth
+  confirmation**), so a lone-asset spike in a falling market never opens
+  a position.
 - **Take-profit:** sell when the close reaches 3% above the entry fill
   price. On the practice window this locks the rally's gains instead of
   giving half of them back to the trailing stop.
-- **Momentum exit:** sell when the 12-candle z falls below −0.5.
-- **Shock exit:** sell at once when a single candle falls more than 4× the
+- **Momentum exit:** sell when the 12-candle z falls below −1.0.
+- **Shock exit:** sell at once when a single candle falls more than 3× the
   asset's 32-candle volatility — a regime break, not noise.
 - **Trailing stop:** sell when the close falls more than
   2.0 × vol32 × √8 below the highest close since entry.
-- **Drawdown guard:** if the bot's own equity falls more than 2% below its
-  peak, it flattens and pauses all new entries for 48 steps (12 h). This
-  caps the score's drawdown multiplier in a regime change.
+- **Drawdown guard:** if the bot's own equity falls more than 1.5% below
+  its peak, it flattens and pauses all new entries for 96 steps (24 h).
+  This caps the score's drawdown multiplier in a regime change.
 - **Cooldown:** after any exit, that asset waits 4 steps before it can be
   bought again. At most one position per asset is held.
 - **Guaranteed trade:** if no order has filled after 600 lines, the bot buys
@@ -55,7 +57,50 @@ Everything is deterministic: no randomness, no clock, no network, standard
 library only. Prices are Python integers; only the z-scores and ratio tests
 use floats, always in the same order, so two runs answer identically.
 
-## What changed against v2, and why
+## What changed against v3, and why
+
+v3 scored 1.054310 on the practice window (final BTC 1.066346, worst
+drawdown 1.13%, 12 trades). The final window is recorded after entries
+close, so v4 was selected purely for robustness off the practice window:
+every candidate was run on 12 practice time-splits (two 144-step halves,
+three 96-step thirds, rolling 144/192-step windows, the time-reversed
+window), 30 synthetic regimes (correlated geometric Brownian motion at
+matched volatility, drifts of 0 / ±3%/day) and 30 joint block-bootstrap
+windows (12-step blocks of the practice returns, cross-asset correlation
+preserved). A change shipped only if it beat v3 on the majority of splits
+without a material practice-score drop, and the winner was then
+re-checked on 142 fresh-seed windows (drifts to ±6%/day, volatility
+×0.7/×1.4, correlation 0.3/0.9, bootstrap blocks of 6/12/24) that played
+no part in selection.
+
+- **Size 50% → 45%.** The single most robust change. Every size in
+  40–47% beats v3 on the majority of windows: at 50% the position
+  overshoots the drawdown budget the score multiplies by.
+- **Breadth confirmation (new).** At least 2 of 3 assets must have a
+  non-negative 48-candle return to enter. This lets the asset's own
+  regime filter loosen to −1% while still refusing lone-asset spikes in
+  a falling market.
+- **Momentum exit −0.5 → −1.0, shock exit 4× → 3× vol32, drawdown guard
+  2%/48 steps → 1.5%/96 steps.** Hold through one soft candle, leave
+  faster on a genuine break, and protect the (1 − drawdown) multiplier
+  harder after it is hit.
+- **Result:** practice score 1.050522 (final BTC 1.059581, worst
+  drawdown 0.85%, 12 trades) against v3's 1.054310 — a 0.36% give-back
+  on a window that does not count — while beating v3 on 7 of 12 practice
+  splits (4 losses, 1 tie), 45 wins to 23 losses on the 73-window
+  selection suite, and 94 wins to 42 losses on the 142 fresh-seed
+  windows (fresh synthetic mean 0.9817 and fresh bootstrap mean 0.9818,
+  against v3's 0.9760 mean over the same fresh windows). Neighbouring parameters (exit z −0.75/−1.25,
+  shock 2.75×/3.5×, guard 1.25%/1.75%, pause 72/120, size 40–47%) all
+  keep the same majority, so v4 sits on a plateau, not a peak.
+- **Tried and rejected:** shorter volatility windows (ZVOL 16–48: the
+  earlier signals are noise, practice 0.98–1.01), longer momentum
+  lookbacks (24–32 candles: better synthetic medians but practice drops
+  of 0.03–0.10), entry z ≥ 2.0, fixed stop-losses at 1–1.5%, time stops,
+  breakeven stops, and volatility-targeted sizing — each either lost the
+  split majority or cost material practice score.
+
+## What changed against v2, and why (v3)
 
 v2 (score 1.054113 practice, rank 1104/4252, 12 trades, drawdown 2.10%)
 ran two legs: the same momentum leg at z ≥ +1.6, plus a mean-reversion leg
@@ -104,6 +149,12 @@ range.
   The practice score is essentially tied with v2 — but the robustness is
   not: worst walk-forward/synthetic fold 0.9659 (v2: 0.9250), reversed
   window 0.9726 (v2: 0.9348), synthetic median 0.9659 (v2: 0.9250).
+- **v4 scores 1.050522 on the practice window** (score 1050522187087
+  pBTC, final BTC 1.059581, worst drawdown 0.85%, 12 trades), verified
+  twice with byte-identical decision output over all 864 lines. The
+  0.003788 give-back against v3 buys the split/synthetic/bootstrap
+  majorities detailed above; the practice window does not count toward
+  the places, the future window does.
 - Parameters sit on a plateau, not a peak: take-profit 2.5–4.0%, entry z
   1.7–1.9, size 40–60% and guard 1.5–2.5% all score within ~0.01–0.05
   of each other on the folds. TP = 3.0% is the plateau's centre.
@@ -111,7 +162,7 @@ range.
   score (1.429528, final 1.437163, drawdown 0.53%, ~49 trades) — a
   dynamic-programming schedule computed offline against the known practice
   dataset. That schedule cannot generalise: the final window is recorded
-  after entries close, so no offline schedule can know it. v3 is a causal
+  after entries close, so no offline schedule can know it. v4 is a causal
   trader: every decision uses only candles seen so far, which is the only
   thing that survives the window change.
 

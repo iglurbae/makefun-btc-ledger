@@ -1,6 +1,6 @@
-# BTC Ledger entry v3: volatility-normalised 12-candle momentum with a 3%
-# take-profit, a 48-candle regime filter and a tighter drawdown guard.
-# Python 3.13, standard library only.
+# BTC Ledger entry v4: volatility-normalised 12-candle momentum with a 3%
+# take-profit, a 48-candle regime filter, cross-asset breadth confirmation
+# and a tighter drawdown guard. Python 3.13, standard library only.
 #
 # The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way:
 #   - In: {"asset":"ETH","t":<close ms>,"open":"…","high":"…","low":"…","close":"…","volume":"0"}
@@ -13,26 +13,29 @@
 #     N a whole number 20 to 100 (percent of total holdings). Anything else
 #     counts as a hold. No hello comes first; stdin ends after the last line.
 #
-# What changed against v2 (see STRATEGY.md for the full note and numbers):
-#   - The mean-reversion leg is GONE. On walk-forward folds and synthetic
-#     regimes it bought dips that kept dipping: it added trades and fee bleed
-#     without adding score outside the practice window's choppy middle.
-#   - The short-horizon momentum leg was tried and REJECTED: 2-6 candle
-#     signals lose to the 0.6% round-trip fee plus the one-step fill lag on
-#     every fold (practice 0.92-0.98 against v2's 1.0541).
-#   - Momentum entry is stricter: 12-candle z >= +1.8 (was +1.6), 50% of
-#     total holdings, and only when the 48-candle (12 h) return is not
-#     negative — no buying into a falling regime.
-#   - NEW: take-profit. A position is sold when its close reaches 3% above
-#     its entry fill price. On the practice window this locks the rally's
-#     gains instead of giving half of them back to the trailing stop, and it
-#     cuts the worst drawdown from 2.10% to 1.13%.
-#   - Drawdown guard tightened to 2% (was 3%): flatten and pause entries
-#     for 48 steps. The score multiplies final BTC by (1 - worst drawdown),
-#     so the guard protects the multiplier directly.
-#   - Shock exit (single candle down more than 4x the 32-candle vol),
-#     trailing stop (2.0 x vol32 x sqrt(8) below the peak since entry) and
-#     the momentum exit (z below -0.5) are unchanged from v2.
+# What changed against v3 (see STRATEGY.md for the full note and numbers).
+# The final window is recorded after entries close, so v4 was chosen for
+# robustness off the practice window, not for the practice score: it wins
+# 7 of 12 practice time-splits (4 losses, 1 tie), 45/23 on the selection
+# suite (splits + synthetic regimes + block-bootstrap windows) and 94/42
+# on 142 fresh-seed synthetic/bootstrap windows never used for selection,
+# while the practice score moves only 1.054310 -> 1.050522.
+#   - Position size 50% -> 45% of total holdings. Smaller size is the
+#     single most robust change: every size in 40-47% beats v3 on the
+#     majority of windows, because the score multiplies by
+#     (1 - worst drawdown) and 50% overshoots the drawdown budget.
+#   - NEW: breadth confirmation. An entry also needs at least 2 of the 3
+#     assets to have a non-negative 48-candle return, so a lone-asset
+#     spike in a falling market no longer opens a position.
+#   - Regime filter loosened slightly: the asset's own 48-candle return
+#     may be as low as -1% (was >= 0%); breadth now carries the
+#     falling-regime protection.
+#   - Momentum exit loosened: z below -1.0 (was -0.5), so a position is
+#     not shaken out by one soft candle inside a live trend.
+#   - Shock exit tightened: single candle down more than 3x the
+#     32-candle vol (was 4x).
+#   - Drawdown guard tightened to 1.5% (was 2%) with a 96-step entry
+#     pause (was 48).
 #   - Timing is by step index (distinct close timestamps seen), not wall
 #     clock: identical behaviour on the forward window, and deterministic.
 #
@@ -48,11 +51,13 @@
 #     returns) scaled by sqrt(lookback). ETH, SOL and RAY have very
 #     different volatilities, so a raw percent threshold would over-trade
 #     RAY and under-trade ETH; the z-score puts them on one scale.
-#   - Entry: buy 50% when the 12-candle (3 h) momentum z reaches +1.8 and
-#     the 48-candle return is >= 0. At most one position per asset.
-#   - Exits (any one fires): momentum z below -0.5; close 3% above entry;
-#     shock candle (down > 4x vol32); trailing stop; own-equity drawdown
-#     over 2% (flattens everything, pauses entries 48 steps).
+#   - Entry: buy 45% when the 12-candle (3 h) momentum z reaches +1.8, the
+#     asset's 48-candle return is >= -1%, and at least 2 of the 3 assets
+#     have a non-negative 48-candle return (breadth). At most one
+#     position per asset.
+#   - Exits (any one fires): momentum z below -1.0; close 3% above entry;
+#     shock candle (down > 3x vol32); trailing stop; own-equity drawdown
+#     over 1.5% (flattens everything, pauses entries 96 steps).
 #   - Cooldown: after any exit, that asset waits 4 steps before re-entry.
 #   - Guaranteed trade: an entry with no filled trade ranks below every
 #     entry that traded. If nothing has filled after 600 lines, the bot buys
@@ -83,18 +88,19 @@ MOM_L = 12            # momentum lookback, in 15-minute candles (3 h)
 ZVOL_L = 64           # returns in the volatility estimate behind every z
 VOL_L = 32            # returns in the volatility behind shock/trailing exits
 ENTRY_Z = 1.8         # momentum z that opens a position
-EXIT_Z = -0.5         # momentum z that closes it
-REGIME_L = 48         # slow return that must not be negative (12 h)
-REGIME_MIN = 0.0      # ... i.e. at or above 0%
+EXIT_Z = -1.0         # momentum z that closes it
+REGIME_L = 48         # slow return behind the regime filter (12 h)
+REGIME_MIN = -0.01    # ... which may dip to -1% (breadth guards the rest)
+BREADTH_MIN = 2       # assets (of 3) needing a non-negative 48-candle return
 TAKE_PROFIT = 0.03    # close 3% above the entry fill price: sell
-SHOCK_K = 4.0         # single-candle fall, in vol32 units, that exits at once
+SHOCK_K = 3.0         # single-candle fall, in vol32 units, that exits at once
 TRAIL_K = 2.0         # trailing stop: TRAIL_K * vol32 * sqrt(TRAIL_H)
 TRAIL_H = 8
-BUY_PCT = 50          # percent of total holdings per momentum entry
+BUY_PCT = 45          # percent of total holdings per momentum entry
 MAX_POS = 3           # at most one position per asset
 COOLDOWN = 4          # steps an asset waits after an exit before re-entry
-DD_GUARD = 0.02       # equity drawdown that flattens and pauses entries
-DD_PAUSE = 48         # steps of entry pause after a drawdown-guard exit
+DD_GUARD = 0.015      # equity drawdown that flattens and pauses entries
+DD_PAUSE = 96         # steps of entry pause after a drawdown-guard exit
 FORCE_AFTER_LINES = 600   # no fill by here -> force a minimal round trip
 FORCE_RETRY_LINES = 100   # retry the forced trade this often until one fills
 FORCE_PCT = 20
@@ -288,9 +294,19 @@ class Bot:
         z = self._z(hist, MOM_L)
         if z is not None and z >= ENTRY_Z:
             slow = self._mom(hist, REGIME_L)
-            if slow is not None and slow >= REGIME_MIN:
+            if slow is not None and slow >= REGIME_MIN and self._breadth() >= BREADTH_MIN:
                 return self._buy(asset, t, BUY_PCT, eq)
         return HOLD
+
+    def _breadth(self):
+        """Assets whose 48-candle return is non-negative. An asset without
+        49 closes of history does not count as positive."""
+        n = 0
+        for a in UNIVERSE:
+            h = self.hist.get(a, [])
+            if len(h) > REGIME_L and h[-1] >= h[-1 - REGIME_L]:
+                n += 1
+        return n
 
 
 def main():

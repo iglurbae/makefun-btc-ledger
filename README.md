@@ -13,10 +13,12 @@ per line on stdin (ETH, SOL, RAY) and answers each with one JSON decision —
 hold, or buy/sell a whole percent (20–100) of total holdings. It starts with
 1 BTC of paper money, pays 0.3% per trade, and is scored on final BTC ×
 (1 − worst drawdown). The strategy is volatility-normalised momentum
-(z-scores) with a 3% take-profit, a 48-candle regime filter, shock exits,
-a trailing stop, a 2% drawdown guard and a guaranteed-trade fallback; see
-STRATEGY.md for how it decides. Practice score v3: 1.054310 (final BTC
-1.066346, worst drawdown 1.13%, 12 trades) on the 2026-12-01–04 window.
+(z-scores) with a 3% take-profit, a 48-candle regime filter, cross-asset
+breadth confirmation, shock exits, a trailing stop, a 1.5% drawdown guard
+and a guaranteed-trade fallback; see STRATEGY.md for how it decides.
+Practice score v4: 1.050522 (final BTC 1.059581, worst drawdown 0.85%,
+12 trades) on the 2026-12-01–04 window — chosen for walk-forward /
+synthetic / bootstrap robustness over the practice score (v3: 1.054310).
 
 ## Run it
 
