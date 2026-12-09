@@ -1,6 +1,6 @@
-# BTC Ledger entry v4: volatility-normalised 12-candle momentum with a 3%
+# BTC Ledger entry v5: volatility-normalised 12-candle momentum with a 3%
 # take-profit, a 48-candle regime filter, cross-asset breadth confirmation
-# and a tighter drawdown guard. Python 3.13, standard library only.
+# and breadth-scaled position sizing. Python 3.13, standard library only.
 #
 # The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way:
 #   - In: {"asset":"ETH","t":<close ms>,"open":"…","high":"…","low":"…","close":"…","volume":"0"}
@@ -13,29 +13,21 @@
 #     N a whole number 20 to 100 (percent of total holdings). Anything else
 #     counts as a hold. No hello comes first; stdin ends after the last line.
 #
-# What changed against v3 (see STRATEGY.md for the full note and numbers).
-# The final window is recorded after entries close, so v4 was chosen for
-# robustness off the practice window, not for the practice score: it wins
-# 7 of 12 practice time-splits (4 losses, 1 tie), 45/23 on the selection
-# suite (splits + synthetic regimes + block-bootstrap windows) and 94/42
-# on 142 fresh-seed synthetic/bootstrap windows never used for selection,
-# while the practice score moves only 1.054310 -> 1.050522.
-#   - Position size 50% -> 45% of total holdings. Smaller size is the
-#     single most robust change: every size in 40-47% beats v3 on the
-#     majority of windows, because the score multiplies by
-#     (1 - worst drawdown) and 50% overshoots the drawdown budget.
-#   - NEW: breadth confirmation. An entry also needs at least 2 of the 3
-#     assets to have a non-negative 48-candle return, so a lone-asset
-#     spike in a falling market no longer opens a position.
-#   - Regime filter loosened slightly: the asset's own 48-candle return
-#     may be as low as -1% (was >= 0%); breadth now carries the
-#     falling-regime protection.
-#   - Momentum exit loosened: z below -1.0 (was -0.5), so a position is
-#     not shaken out by one soft candle inside a live trend.
-#   - Shock exit tightened: single candle down more than 3x the
-#     32-candle vol (was 4x).
-#   - Drawdown guard tightened to 1.5% (was 2%) with a 96-step entry
-#     pause (was 48).
+# What changed against v4 (see STRATEGY.md for the full note and numbers).
+# v4 traded a flat 45% and gave back practice score against v3
+# (1.050522 vs 1.054310) in exchange for robustness. v5 keeps every v4
+# signal and exit, and changes only sizing and re-entry timing:
+#   - Breadth-scaled size: 34% of total holdings when 2 of 3 assets
+#     confirm, 48% when all 3 confirm. A flat 49% also clears v3 on the
+#     practice window but loses the fresh-seed majority against v4
+#     (39/91); scaling size by breadth instead wins it (70/60 on the
+#     same 142 fresh-seed windows, 37/29 on the selection suite, 7/2 on
+#     practice time-splits) while scoring 1.055520 on practice, above
+#     both v3 and v4. Base sizes 30-40% with a 47-49% full-breadth size
+#     all keep the same majorities, so this sits on a plateau.
+#   - Cooldown after any exit 4 -> 6 steps (90 minutes): fewer fee-paying
+#     whipsaw re-entries; on its own it ties v4 on fresh-seed windows
+#     (13/12, rest ties) and lifts the selection-suite mean.
 #   - Timing is by step index (distinct close timestamps seen), not wall
 #     clock: identical behaviour on the forward window, and deterministic.
 #
@@ -51,14 +43,14 @@
 #     returns) scaled by sqrt(lookback). ETH, SOL and RAY have very
 #     different volatilities, so a raw percent threshold would over-trade
 #     RAY and under-trade ETH; the z-score puts them on one scale.
-#   - Entry: buy 45% when the 12-candle (3 h) momentum z reaches +1.8, the
-#     asset's 48-candle return is >= -1%, and at least 2 of the 3 assets
-#     have a non-negative 48-candle return (breadth). At most one
-#     position per asset.
+#   - Entry: buy 34% (48% at full breadth) when the 12-candle (3 h)
+#     momentum z reaches +1.8, the asset's 48-candle return is >= -1%,
+#     and at least 2 of the 3 assets have a non-negative 48-candle
+#     return (breadth). At most one position per asset.
 #   - Exits (any one fires): momentum z below -1.0; close 3% above entry;
 #     shock candle (down > 3x vol32); trailing stop; own-equity drawdown
 #     over 1.5% (flattens everything, pauses entries 96 steps).
-#   - Cooldown: after any exit, that asset waits 4 steps before re-entry.
+#   - Cooldown: after any exit, that asset waits 6 steps before re-entry.
 #   - Guaranteed trade: an entry with no filled trade ranks below every
 #     entry that traded. If nothing has filled after 600 lines, the bot buys
 #     20% on the next line and sells it on that asset's following line, and
@@ -96,9 +88,10 @@ TAKE_PROFIT = 0.03    # close 3% above the entry fill price: sell
 SHOCK_K = 3.0         # single-candle fall, in vol32 units, that exits at once
 TRAIL_K = 2.0         # trailing stop: TRAIL_K * vol32 * sqrt(TRAIL_H)
 TRAIL_H = 8
-BUY_PCT = 45          # percent of total holdings per momentum entry
+BUY_PCT = 34          # percent of total holdings per entry at breadth 2 of 3
+BUY_PCT_FULL = 48     # ... and at full breadth (3 of 3 assets confirming)
 MAX_POS = 3           # at most one position per asset
-COOLDOWN = 4          # steps an asset waits after an exit before re-entry
+COOLDOWN = 6          # steps an asset waits after an exit before re-entry
 DD_GUARD = 0.015      # equity drawdown that flattens and pauses entries
 DD_PAUSE = 96         # steps of entry pause after a drawdown-guard exit
 FORCE_AFTER_LINES = 600   # no fill by here -> force a minimal round trip
@@ -294,8 +287,10 @@ class Bot:
         z = self._z(hist, MOM_L)
         if z is not None and z >= ENTRY_Z:
             slow = self._mom(hist, REGIME_L)
-            if slow is not None and slow >= REGIME_MIN and self._breadth() >= BREADTH_MIN:
-                return self._buy(asset, t, BUY_PCT, eq)
+            breadth = self._breadth()
+            if slow is not None and slow >= REGIME_MIN and breadth >= BREADTH_MIN:
+                pct = BUY_PCT_FULL if breadth >= len(UNIVERSE) else BUY_PCT
+                return self._buy(asset, t, pct, eq)
         return HOLD
 
     def _breadth(self):
