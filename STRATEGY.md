@@ -15,7 +15,31 @@ be scored on `final BTC × (1 − worst drawdown)`. Two facts drive everything:
 A bot that never trades keeps exactly 1 BTC but ranks below every entry that
 traded, so "do nothing" is not an entry.
 
-## What the bot does (v5)
+## What changed against v5, and why (v6)
+
+v5 scored 1.055520 on the practice window (final BTC 1.063910, worst
+drawdown 0.79%, 12 trades) but sat mid-field, and the final window is a
+different recorded window. v6 therefore trades a little practice return
+for a shallower adverse path, because the score multiplies final BTC by
+(1 − worst drawdown):
+
+- **Size 34%/48% → 30%/44%** (breadth 2 of 3 / full breadth). Smaller
+  positions lose less equity on the path that sets the multiplier.
+- **Drawdown guard 1.5% → 0.8%, entry pause 96 → 288 steps** (the whole
+  final window). Once equity is 0.8% below its peak the bot flattens and
+  does not re-enter; in simulation, re-entering after a guard exit was
+  the main way windows deepened their drawdown.
+- Every signal and other exit is unchanged from v5. Candidates were
+  screened on practice splits plus joint block-bootstrap and correlated
+  synthetic windows, then the chosen values were checked on 280 held-out
+  bootstrap/synthetic windows (different seeds, block lengths, drifts
+  and volatility multipliers) that played no part in choosing them:
+  mean score 0.9869 against v5's 0.9816, winning 186 windows and losing
+  64. Practice score is 1.050616 (worst drawdown 0.72%, 12 trades) —
+  below v5 on a window that does not count, ahead where it was tested
+  off that window.
+
+## What the bot does (v6)
 
 The bot runs one signal leg per asset on BTC-quoted closes, expressed as a
 **z-score**: a lookback log-return divided by the asset's own recent
@@ -34,7 +58,7 @@ step index (distinct close timestamps seen), not wall clock.
   (12 h) return is at or above −1%, and at least 2 of the 3 assets have
   a non-negative 48-candle return (**breadth confirmation**), so a
   lone-asset spike in a falling market never opens a position. Size is
-  **breadth-scaled**: 34% of total holdings at breadth 2 of 3, 48% when
+  **breadth-scaled**: 30% of total holdings at breadth 2 of 3, 44% when
   all 3 assets confirm.
 - **Take-profit:** sell when the close reaches 3% above the entry fill
   price. On the practice window this locks the rally's gains instead of
@@ -44,9 +68,10 @@ step index (distinct close timestamps seen), not wall clock.
   asset's 32-candle volatility — a regime break, not noise.
 - **Trailing stop:** sell when the close falls more than
   2.0 × vol32 × √8 below the highest close since entry.
-- **Drawdown guard:** if the bot's own equity falls more than 1.5% below
-  its peak, it flattens and pauses all new entries for 96 steps (24 h).
-  This caps the score's drawdown multiplier in a regime change.
+- **Drawdown guard:** if the bot's own equity falls more than 0.8% below
+  its peak, it flattens and pauses all new entries for 288 steps (the
+  whole final window). This caps the score's drawdown multiplier in a
+  regime change instead of re-entering into it.
 - **Cooldown:** after any exit, that asset waits 6 steps before it can be
   bought again. At most one position per asset is held.
 - **Guaranteed trade:** if no order has filled after 600 lines, the bot buys

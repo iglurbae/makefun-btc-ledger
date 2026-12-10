@@ -14,13 +14,14 @@ hold, or buy/sell a whole percent (20–100) of total holdings. It starts with
 1 BTC of paper money, pays 0.3% per trade, and is scored on final BTC ×
 (1 − worst drawdown). The strategy is volatility-normalised momentum
 (z-scores) with a 3% take-profit, a 48-candle regime filter, cross-asset
-breadth confirmation with breadth-scaled position sizing (34% at
-breadth 2 of 3, 48% at full breadth), shock exits, a trailing stop, a
-1.5% drawdown guard and a guaranteed-trade fallback; see STRATEGY.md
-for how it decides. Practice score v5: 1.055520 (final BTC 1.063910,
-worst drawdown 0.79%, 12 trades) on the 2026-12-01–04 window — above
-v3 (1.054310) and v4 (1.050522) while keeping v4's walk-forward /
-synthetic / bootstrap robustness majorities.
+breadth confirmation with breadth-scaled position sizing (30% at
+breadth 2 of 3, 44% at full breadth), shock exits, a trailing stop, a
+0.8% drawdown guard that pauses entries for the rest of the window and
+a guaranteed-trade fallback; see STRATEGY.md for how it decides.
+Practice score v6: 1.050616 (worst drawdown 0.72%, 12 trades) on the
+2026-12-01–04 window — below v5's 1.055520 there, but ahead of v5 on
+280 held-out bootstrap/synthetic windows (mean 0.9869 vs 0.9816,
+186 wins to 64 losses), which is the trade v6 makes on purpose.
 
 ## Run it
 

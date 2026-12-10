@@ -1,6 +1,7 @@
-# BTC Ledger entry v5: volatility-normalised 12-candle momentum with a 3%
-# take-profit, a 48-candle regime filter, cross-asset breadth confirmation
-# and breadth-scaled position sizing. Python 3.13, standard library only.
+# BTC Ledger entry v6: volatility-normalised 12-candle momentum with a 3%
+# take-profit, a 48-candle regime filter, cross-asset breadth confirmation,
+# breadth-scaled position sizing and a hard drawdown stop. Python 3.13,
+# standard library only.
 #
 # The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way:
 #   - In: {"asset":"ETH","t":<close ms>,"open":"…","high":"…","low":"…","close":"…","volume":"0"}
@@ -13,21 +14,20 @@
 #     N a whole number 20 to 100 (percent of total holdings). Anything else
 #     counts as a hold. No hello comes first; stdin ends after the last line.
 #
-# What changed against v4 (see STRATEGY.md for the full note and numbers).
-# v4 traded a flat 45% and gave back practice score against v3
-# (1.050522 vs 1.054310) in exchange for robustness. v5 keeps every v4
-# signal and exit, and changes only sizing and re-entry timing:
-#   - Breadth-scaled size: 34% of total holdings when 2 of 3 assets
-#     confirm, 48% when all 3 confirm. A flat 49% also clears v3 on the
-#     practice window but loses the fresh-seed majority against v4
-#     (39/91); scaling size by breadth instead wins it (70/60 on the
-#     same 142 fresh-seed windows, 37/29 on the selection suite, 7/2 on
-#     practice time-splits) while scoring 1.055520 on practice, above
-#     both v3 and v4. Base sizes 30-40% with a 47-49% full-breadth size
-#     all keep the same majorities, so this sits on a plateau.
-#   - Cooldown after any exit 4 -> 6 steps (90 minutes): fewer fee-paying
-#     whipsaw re-entries; on its own it ties v4 on fresh-seed windows
-#     (13/12, rest ties) and lifts the selection-suite mean.
+# What changed against v5 (see STRATEGY.md for the full note and numbers).
+# v5 scored 1.055520 on practice but only ranked mid-field; the score is
+# final BTC times (1 - worst drawdown), so v6 protects that multiplier
+# harder instead of chasing practice return:
+#   - Breadth-scaled size 34%/48% -> 30%/44%: smaller positions lose less
+#     equity on the adverse path that sets the drawdown multiplier.
+#   - Drawdown guard 1.5% -> 0.8%, and its entry pause 96 -> 288 steps
+#     (the whole final window): once equity has fallen 0.8% from its
+#     peak, the bot flattens and does not re-enter. Re-entering after a
+#     guard exit was the main way simulated windows deepened drawdown.
+#   - Every signal and other exit is unchanged from v5. On 280 held-out
+#     bootstrap/synthetic windows that played no part in choosing these
+#     values, v6 beats v5 on mean score (0.9869 vs 0.9816) and on
+#     186 windows against 64 losses; practice score is 1.050616.
 #   - Timing is by step index (distinct close timestamps seen), not wall
 #     clock: identical behaviour on the forward window, and deterministic.
 #
@@ -43,13 +43,13 @@
 #     returns) scaled by sqrt(lookback). ETH, SOL and RAY have very
 #     different volatilities, so a raw percent threshold would over-trade
 #     RAY and under-trade ETH; the z-score puts them on one scale.
-#   - Entry: buy 34% (48% at full breadth) when the 12-candle (3 h)
+#   - Entry: buy 30% (44% at full breadth) when the 12-candle (3 h)
 #     momentum z reaches +1.8, the asset's 48-candle return is >= -1%,
 #     and at least 2 of the 3 assets have a non-negative 48-candle
 #     return (breadth). At most one position per asset.
 #   - Exits (any one fires): momentum z below -1.0; close 3% above entry;
 #     shock candle (down > 3x vol32); trailing stop; own-equity drawdown
-#     over 1.5% (flattens everything, pauses entries 96 steps).
+#     over 0.8% (flattens everything, pauses entries for the window).
 #   - Cooldown: after any exit, that asset waits 6 steps before re-entry.
 #   - Guaranteed trade: an entry with no filled trade ranks below every
 #     entry that traded. If nothing has filled after 600 lines, the bot buys
@@ -88,12 +88,12 @@ TAKE_PROFIT = 0.03    # close 3% above the entry fill price: sell
 SHOCK_K = 3.0         # single-candle fall, in vol32 units, that exits at once
 TRAIL_K = 2.0         # trailing stop: TRAIL_K * vol32 * sqrt(TRAIL_H)
 TRAIL_H = 8
-BUY_PCT = 34          # percent of total holdings per entry at breadth 2 of 3
-BUY_PCT_FULL = 48     # ... and at full breadth (3 of 3 assets confirming)
+BUY_PCT = 30          # percent of total holdings per entry at breadth 2 of 3
+BUY_PCT_FULL = 44     # ... and at full breadth (3 of 3 assets confirming)
 MAX_POS = 3           # at most one position per asset
 COOLDOWN = 6          # steps an asset waits after an exit before re-entry
-DD_GUARD = 0.015      # equity drawdown that flattens and pauses entries
-DD_PAUSE = 96         # steps of entry pause after a drawdown-guard exit
+DD_GUARD = 0.008      # equity drawdown that flattens and pauses entries
+DD_PAUSE = 288        # steps of entry pause after a drawdown-guard exit
 FORCE_AFTER_LINES = 600   # no fill by here -> force a minimal round trip
 FORCE_RETRY_LINES = 100   # retry the forced trade this often until one fills
 FORCE_PCT = 20
